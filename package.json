@@ -1,0 +1,21 @@
+{
+  "name": "ptcg-ai-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "build": "node scripts/build-check.mjs",
+    "test": "node scripts/test-runner.mjs",
+    "dev": "pnpm --parallel --filter @ptcg/match-server --filter @ptcg/web-client dev",
+    "dev:server": "node packages/match-server/src/server.ts",
+    "dev:web": "pnpm --filter @ptcg/web-client dev",
+    "test:vitest": "vitest run"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  }
+}

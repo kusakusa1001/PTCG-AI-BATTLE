@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PTCG AI Platform MVP</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        background: #f4f6f8;
+        color: #18202a;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+        padding: 16px 20px;
+        background: #17212f;
+        color: #fff;
+      }
+      h1, h2, h3, p { margin: 0; }
+      h1 { font-size: 22px; }
+      button, select, input {
+        min-height: 34px;
+        border: 1px solid #c9d3df;
+        border-radius: 6px;
+        background: #fff;
+        color: #18202a;
+        font: inherit;
+        padding: 0 10px;
+      }
+      button { cursor: pointer; }
+      button:disabled { opacity: .55; cursor: not-allowed; }
+      .controls { display: flex; flex-wrap: wrap; gap: 8px; }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 360px;
+        gap: 16px;
+        padding: 16px;
+      }
+      .panel {
+        background: #fff;
+        border: 1px solid #dce3ea;
+        border-radius: 8px;
+        padding: 14px;
+      }
+      .status, .meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .pill {
+        background: #e8eef5;
+        border-radius: 999px;
+        padding: 3px 8px;
+        font-size: 13px;
+      }
+      .board-section {
+        border-top: 1px solid #e7edf3;
+        padding-top: 12px;
+        margin-top: 12px;
+      }
+      .battle-row {
+        display: grid;
+        grid-template-columns: minmax(160px, 220px) minmax(0, 1fr);
+        gap: 12px;
+      }
+      .cards, .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .card {
+        min-width: 130px;
+        min-height: 102px;
+        border: 1px solid #cfd8e3;
+        border-radius: 8px;
+        background: #fbfcfe;
+        padding: 9px;
+        display: grid;
+        gap: 4px;
+        align-content: start;
+      }
+      .hand .card { background: #fff8e7; }
+      .empty { color: #7c8998; }
+      .log {
+        max-height: 470px;
+        overflow: auto;
+        padding-left: 18px;
+      }
+      .log li { margin-bottom: 8px; }
+      .error {
+        margin: 16px;
+        color: #a4001d;
+        border-color: #f1a8b6;
+      }
+      .prompt {
+        position: fixed;
+        inset: 0;
+        background: rgba(16, 24, 35, .42);
+        display: none;
+        place-items: center;
+        padding: 20px;
+      }
+      .prompt.open { display: grid; }
+      .modal {
+        width: min(760px, 100%);
+        background: #fff;
+        border-radius: 8px;
+        padding: 18px;
+        box-shadow: 0 20px 60px rgba(0,0,0,.2);
+      }
+      .selected { border-color: #176b87; background: #e5f7fb; }
+      pre {
+        max-height: 240px;
+        overflow: auto;
+        padding: 10px;
+        background: #f0f3f6;
+        border-radius: 6px;
+      }
+      @media (max-width: 960px) {
+        header { align-items: flex-start; flex-direction: column; }
+        .layout, .battle-row { grid-template-columns: 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>PTCG AI Platform MVP</h1>
+        <p>规则引擎网页对战器</p>
+      </div>
+      <div class="controls">
+        <select id="mode">
+          <option value="human_vs_random">Human vs Random</option>
+          <option value="human_vs_heuristic">Human vs Heuristic</option>
+          <option value="ai_vs_ai_random">AI vs AI Random</option>
+          <option value="ai_vs_ai_heuristic">AI vs AI Heuristic</option>
+        </select>
+        <input id="seed" value="demo-seed" aria-label="seed" />
+        <button id="newMatch">新建对局</button>
+        <button id="refresh">刷新</button>
+      </div>
+    </header>
+    <div id="error" class="panel error" hidden></div>
+    <main class="layout">
+      <section class="panel">
+        <div id="status" class="status"></div>
+        <div id="board"></div>
+        <section class="board-section">
+          <h2>合法动作</h2>
+          <div id="actions" class="actions"></div>
+        </section>
+      </section>
+      <aside class="panel">
+        <h2>Game Log</h2>
+        <ol id="log" class="log"></ol>
+        <section class="board-section">
+          <h2>Replay</h2>
+          <div class="controls">
+            <button id="loadReplay">加载回放</button>
+            <button id="prevStep">后退</button>
+            <button id="nextStep">前进</button>
+          </div>
+          <pre id="replayBox">未加载</pre>
+        </section>
+      </aside>
+    </main>
+    <div id="prompt" class="prompt">
+      <div class="modal">
+        <h2 id="promptTitle"></h2>
+        <div id="promptChoices" class="cards" style="margin: 14px 0;"></div>
+        <button id="submitPrompt">提交选择</button>
+      </div>
+    </div>
+    <script>
+      let matchId = "";
+      let observation = null;
+      let replay = null;
+      let replayStep = 0;
+      let selectedPromptIds = [];
+
+      const $ = (id) => document.getElementById(id);
+
+      async function api(path, options = {}) {
+        const res = await fetch(path, {
+          ...options,
+          headers: { "Content-Type": "application/json", ...(options.headers || {}) }
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+        return data;
+      }
+
+      function showError(message) {
+        $("error").hidden = !message;
+        $("error").textContent = message || "";
+      }
+
+      function cardView(cardOrPokemon, isPokemon = false) {
+        if (!cardOrPokemon) return '<div class="card empty">无</div>';
+        const card = isPokemon ? cardOrPokemon.card : cardOrPokemon;
+        const parts = [
+          `<strong>${card.name}</strong>`,
+          `<span>${card.cardType || ""} ${card.pokemonStage || card.trainerSubtype || ""}</span>`
+        ];
+        if (card.hp) parts.push(`<span>HP ${card.hp}</span>`);
+        if (isPokemon) {
+          parts.push(`<span>Damage ${cardOrPokemon.damage}</span>`);
+          parts.push(`<span>Energy ${cardOrPokemon.attachedEnergyCount}</span>`);
+        }
+        return `<div class="card">${parts.join("")}</div>`;
+      }
+
+      function playerBoard(title, player, isSelf) {
+        const hand = isSelf
+          ? `<section class="board-section hand"><h3>手牌</h3><div class="cards">${player.hand.map((c) => cardView(c)).join("")}</div></section>`
+          : "";
+        return `
+          <section class="board-section">
+            <div class="meta">
+              <h2>${title}</h2>
+              <span class="pill">Hand ${player.handCount}</span>
+              <span class="pill">Deck ${player.deckCount}</span>
+              <span class="pill">Prize ${player.prizeCount}</span>
+              <span class="pill">Discard ${player.discard.length}</span>
+            </div>
+            <div class="battle-row">
+              <div><h3>Active</h3>${cardView(player.active, true)}</div>
+              <div><h3>Bench</h3><div class="cards">${player.bench.map((p) => cardView(p, true)).join("") || '<div class="card empty">空</div>'}</div></div>
+            </div>
+            ${hand}
+          </section>`;
+      }
+
+      function render() {
+        if (!observation) return;
+        $("status").innerHTML = [
+          `Match ${matchId}`,
+          `Phase ${observation.phase}`,
+          `Turn ${observation.turnNumber}`,
+          `Current ${observation.currentPlayerId}`,
+          observation.winner ? `Winner ${observation.winner}` : "",
+          observation.isDraw ? "Draw" : ""
+        ].filter(Boolean).map((x) => `<span class="pill">${x}</span>`).join("");
+        $("board").innerHTML =
+          playerBoard("对手", observation.players.opponent, false) +
+          playerBoard("我方", observation.players.self, true);
+        $("actions").innerHTML = observation.legalActions.map((action, i) => {
+          const label = action.payload && action.payload.effectId ? `${action.type} / ${action.payload.effectId}` : action.type;
+          return `<button data-action="${i}">${label.replaceAll("_", " ")}</button>`;
+        }).join("") || '<span class="empty">暂无动作</span>';
+        $("log").innerHTML = [...observation.log].reverse().slice(0, 80)
+          .map((entry) => `<li><strong>#${entry.stepNumber}</strong> ${entry.publicSummary}</li>`).join("");
+        [...$("actions").querySelectorAll("button")].forEach((button) => {
+          button.onclick = () => submitAction(Number(button.dataset.action));
+        });
+        renderPrompt();
+      }
+
+      function renderPrompt() {
+        const prompt = observation && observation.pendingPrompt;
+        $("prompt").classList.toggle("open", Boolean(prompt));
+        selectedPromptIds = [];
+        if (!prompt) return;
+        $("promptTitle").textContent = prompt.message;
+        $("promptChoices").innerHTML = (prompt.validChoices || []).map((choice) =>
+          `<button data-choice="${choice.instanceId}">${choice.name || choice.instanceId}${choice.hp ? " HP " + choice.hp : ""}</button>`
+        ).join("");
+        [...$("promptChoices").querySelectorAll("button")].forEach((button) => {
+          button.onclick = () => {
+            const id = button.dataset.choice;
+            if (selectedPromptIds.includes(id)) {
+              selectedPromptIds = selectedPromptIds.filter((item) => item !== id);
+              button.classList.remove("selected");
+            } else if (selectedPromptIds.length < prompt.max) {
+              selectedPromptIds.push(id);
+              button.classList.add("selected");
+            }
+          };
+        });
+      }
+
+      async function newMatch() {
+        showError("");
+        const data = await api("/matches", {
+          method: "POST",
+          body: JSON.stringify({ mode: $("mode").value, seed: $("seed").value || "demo-seed" })
+        });
+        matchId = data.matchId;
+        observation = data.observation;
+        replay = null;
+        replayStep = 0;
+        $("replayBox").textContent = "未加载";
+        render();
+      }
+
+      async function refresh() {
+        if (!matchId) return newMatch();
+        const data = await api(`/matches/${matchId}?playerId=P1`);
+        observation = data.observation;
+        render();
+      }
+
+      async function submitAction(index) {
+        showError("");
+        const action = observation.legalActions[index];
+        const data = await api(`/matches/${matchId}/actions`, {
+          method: "POST",
+          body: JSON.stringify({ playerId: observation.playerId, action })
+        });
+        observation = data.observation;
+        render();
+      }
+
+      async function submitPrompt() {
+        const prompt = observation.pendingPrompt;
+        const data = await api(`/matches/${matchId}/prompts/${prompt.promptId}`, {
+          method: "POST",
+          body: JSON.stringify({
+            playerId: observation.playerId,
+            response: { selectedInstanceIds: selectedPromptIds }
+          })
+        });
+        observation = data.observation;
+        render();
+      }
+
+      async function loadReplay() {
+        if (!matchId) return;
+        replay = await api(`/matches/${matchId}/replay`);
+        replayStep = 0;
+        renderReplay();
+      }
+
+      function renderReplay() {
+        if (!replay) return;
+        const current = replay.publicObservationsByStep[replayStep];
+        $("replayBox").textContent = JSON.stringify({
+          step: replayStep + 1,
+          total: replay.publicObservationsByStep.length,
+          lastLog: current && current.P1 && current.P1.log[current.P1.log.length - 1],
+          winner: replay.winner,
+          isDraw: replay.isDraw
+        }, null, 2);
+      }
+
+      $("newMatch").onclick = () => newMatch().catch((e) => showError(e.message));
+      $("refresh").onclick = () => refresh().catch((e) => showError(e.message));
+      $("submitPrompt").onclick = () => submitPrompt().catch((e) => showError(e.message));
+      $("loadReplay").onclick = () => loadReplay().catch((e) => showError(e.message));
+      $("prevStep").onclick = () => { if (replay) { replayStep = Math.max(0, replayStep - 1); renderReplay(); } };
+      $("nextStep").onclick = () => { if (replay) { replayStep = Math.min(replay.publicObservationsByStep.length - 1, replayStep + 1); renderReplay(); } };
+      newMatch().catch((e) => showError(e.message));
+    </script>
+  </body>
+</html>
